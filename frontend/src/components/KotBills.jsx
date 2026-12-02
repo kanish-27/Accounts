@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Wine, Plus, Search, Filter, Trash2, Calendar, User, DollarSign, Upload, X, CheckCircle, FileSpreadsheet, AlertCircle, ShoppingBag } from 'lucide-react';
+import { Wine, Plus, Search, Filter, Trash2, Calendar, User, DollarSign, Upload, X, CheckCircle, FileSpreadsheet, ShoppingBag } from 'lucide-react';
 
 // Products that never count towards a supplier's KOT amount
 const EXCLUDED_KOT_ITEMS = [
@@ -11,42 +11,15 @@ const EXCLUDED_KOT_ITEMS = [
   'Masal Kallai', 'Varu Kallai'
 ];
 
-// Products that are conditionally excluded from KOT ONLY if that particular person is in charge of charges.
-// If the person does NOT have charges or was only altering during lunch, these two products alone are added to the KOT calculation.
-const CONDITIONAL_KOT_ITEMS = [
-  'Aquafina 1 L', 'Aquafina 1L', 'Aquafina 1 Ltr', 'Aquafina 1 Litre', 'Aquafina 1000 Ml',
-  'Water 1 L', 'Water 1L', 'Water 1 Ltr', 'Water 1 Litre', 'Water 1000 Ml'
-];
-
-// Available charges in the club: Kudil Charge, AC Charges
-const getChargeType = (category, itemName) => {
+// Charges (Kudil Charge, AC Charges, or general charges) are excluded from KOT amounts
+const isChargeItemOrCategory = (category, itemName) => {
   const cat = (category || '').toLowerCase();
   const item = (itemName || '').toLowerCase();
-
-  // Match Kudil Charge / Kudil Charges / Kudil
-  if (cat.includes('kudil') || item.includes('kudil')) return 'Kudil Charge';
-
-  // Match AC Charges / AC Charge / A/C Charges / A/C Charge / A.C Charges
-  if (
-    cat.includes('ac charge') || item.includes('ac charge') ||
-    cat.includes('ac charges') || item.includes('ac charges') ||
-    cat.includes('a/c charge') || item.includes('a/c charge') ||
-    cat.includes('a/c charges') || item.includes('a/c charges') ||
-    cat.includes('a.c charge') || item.includes('a.c charge') ||
-    cat.includes('a.c charges') || item.includes('a.c charges') ||
+  return (
+    cat.includes('charge') || item.includes('charge') ||
+    cat.includes('kudil') || item.includes('kudil') ||
     cat.includes('ac_charge') || item.includes('ac_charge')
-  ) {
-    return 'AC Charges';
-  }
-
-  // General charge detection (e.g. Category 'Charges' or 'Charge')
-  if (cat.includes('charge') || item.includes('charge')) return 'Charge';
-
-  return null;
-};
-
-const isChargeItemOrCategory = (category, itemName) => {
-  return getChargeType(category, itemName) !== null;
+  );
 };
 
 // Lowercase, drop any leading quantity numbers (e.g. "2 Tumbler", "1 x Pori", "2 Aquafina 1 L"), then keep only letters/digits
@@ -56,10 +29,8 @@ const normalizeItemName = (name) => name
   .replace(/[^a-z0-9]/g, '');
 
 const EXCLUDED_KOT_ITEM_KEYS = new Set(EXCLUDED_KOT_ITEMS.map(normalizeItemName));
-const CONDITIONAL_KOT_ITEM_KEYS = new Set(CONDITIONAL_KOT_ITEMS.map(normalizeItemName));
 
 const isExcludedKotItem = (itemName) => !!itemName && EXCLUDED_KOT_ITEM_KEYS.has(normalizeItemName(itemName));
-const isConditionalKotItem = (itemName) => !!itemName && CONDITIONAL_KOT_ITEM_KEYS.has(normalizeItemName(itemName));
 
 export default function KotBills({ showToast, API_BASE }) {
   const [bills, setBills] = useState([]);
@@ -73,9 +44,6 @@ export default function KotBills({ showToast, API_BASE }) {
   const [parsedResults, setParsedResults] = useState(null);
   const [importing, setImporting] = useState(false);
   const [importDate, setImportDate] = useState(new Date().toISOString().split('T')[0]);
-
-  // Selected supplier(s) in charge of charges (for removing 1L water bottles)
-  const [selectedChargeSuppliers, setSelectedChargeSuppliers] = useState([]);
 
   // Filters State
   const [filterSupplier, setFilterSupplier] = useState('');
@@ -166,14 +134,10 @@ export default function KotBills({ showToast, API_BASE }) {
     return lines;
   };
 
-  const processCSVData = (lines, chargeSuppliers = selectedChargeSuppliers) => {
+  const processCSVData = (lines) => {
     if (lines.length < 2) {
       return { error: 'CSV file is empty or missing data rows.' };
     }
-
-    const activeChargeSuppliers = Array.isArray(chargeSuppliers)
-      ? chargeSuppliers
-      : (Array.isArray(selectedChargeSuppliers) ? selectedChargeSuppliers : []);
 
     // Identify columns
     const headers = lines[0].map(h => h.toLowerCase().replace(/[\s_-]+/g, ''));
@@ -320,63 +284,6 @@ export default function KotBills({ showToast, API_BASE }) {
       return suppliers.find(s => isSupplierMatch(assignTo, s));
     };
 
-    // First pass: identify which suppliers have charges (Kudil Charge, AC Charges)
-    const suppliersWithCharges = new Set();
-    const suppliersWithChargesByDate = new Set();
-    const suppliersWithUndatedCharges = new Set();
-    const detectedMap = new Map();
-
-    for (let i = 1; i < lines.length; i++) {
-      const row = lines[i];
-      if (row.length === 1 && row[0] === '') continue;
-      if (row.length <= Math.max(categoryIndex, assignIndex, totalIndex)) continue;
-
-      const category = (row[categoryIndex] || '').trim();
-      const assignTo = (row[assignIndex] || '').trim();
-      const itemName = (row[itemIndex] || '').trim();
-      const dateStr = dateIndex !== -1 ? row[dateIndex] : '';
-      const rowDate = parseDateToYYYYMMDD(dateStr);
-
-      const chargeType = getChargeType(category, itemName);
-      if (chargeType && assignTo) {
-        const cleanAssign = assignTo.toLowerCase().replace(/[^a-z0-9]/g, '');
-        const matched = findSupplier(assignTo);
-        const keys = new Set();
-        if (cleanAssign) keys.add(cleanAssign);
-        if (matched) {
-          keys.add(matched.id.toString());
-          if (matched.name) {
-            keys.add(matched.name.toLowerCase().replace(/[^a-z0-9]/g, ''));
-          }
-          const sId = matched.id.toString();
-          if (!detectedMap.has(sId)) {
-            detectedMap.set(sId, { id: sId, name: matched.name, charges: new Set() });
-          }
-          detectedMap.get(sId).charges.add(chargeType);
-        }
-
-        keys.forEach(k => {
-          suppliersWithCharges.add(k);
-          if (rowDate) {
-            suppliersWithChargesByDate.add(`${k}_${rowDate}`);
-          } else {
-            suppliersWithUndatedCharges.add(k);
-          }
-        });
-      }
-    }
-
-    const detectedSuppliersWithCharges = [];
-    detectedMap.forEach(val => {
-      detectedSuppliersWithCharges.push({
-        id: val.id,
-        name: val.name,
-        charges: Array.from(val.charges)
-      });
-    });
-
-    const excludedWaterSuppliers = new Set();
-
     for (let i = 1; i < lines.length; i++) {
       const row = lines[i];
       if (row.length === 1 && row[0] === '') continue;
@@ -397,50 +304,13 @@ export default function KotBills({ showToast, API_BASE }) {
       }
 
       // Reject products unconditionally excluded from KOT (water 300/500ml, snacks, tumbler, etc.)
+      // Note: 1L water bottles (Aquafina 1 L, Water 1 L, etc.) are included in KOT for all suppliers.
       if (isExcludedKotItem(itemName)) {
         ignoredItems++;
         continue;
       }
 
       const matchedSup = findSupplier(assignTo);
-
-      // Check conditional products (e.g. 2 Aquafina 1 L, 2 Water 1 L)
-      // Excluded ONLY if:
-      // 1. That particular person is in charge of charges (user selected/given)
-      // 2. AND either of the 2 charges (Kudil Charge, AC Charges) is available for them in the CSV.
-      // If someone altered during lunch, they are not selected, so their 1L water bottles are NOT removed.
-      if (isConditionalKotItem(itemName)) {
-        const cleanAssign = (assignTo || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const keys = new Set();
-        if (cleanAssign) keys.add(cleanAssign);
-        if (matchedSup) {
-          keys.add(matchedSup.id.toString());
-          if (matchedSup.name) {
-            keys.add(matchedSup.name.toLowerCase().replace(/[^a-z0-9]/g, ''));
-          }
-        }
-
-        const isGivenSupplier = matchedSup
-          ? activeChargeSuppliers.includes(matchedSup.id.toString())
-          : Array.from(keys).some(k => activeChargeSuppliers.includes(k));
-
-        if (isGivenSupplier) {
-          const personHasCharges = Array.from(keys).some(k => {
-            if (parsedDate && suppliersWithChargesByDate.has(`${k}_${parsedDate}`)) return true;
-            if (suppliersWithUndatedCharges.has(k)) return true;
-            if (suppliersWithCharges.has(k)) return true;
-            return false;
-          });
-
-          if (personHasCharges) {
-            ignoredItems++;
-            if (matchedSup) {
-              excludedWaterSuppliers.add(matchedSup.id.toString());
-            }
-            continue;
-          }
-        }
-      }
 
       if (matchedSup) {
         matchedSupplierCount++;
@@ -479,15 +349,12 @@ export default function KotBills({ showToast, API_BASE }) {
     const groupedBills = Object.keys(grouped).map(key => {
       const g = grouped[key];
       const formattedDateForBill = g.date.replace(/-/g, '');
-      const sId = g.supplierId.toString();
       return {
         supplier_id: g.supplierId,
         supplier_name: g.supplierName,
         date: g.date,
         amount: g.amount,
         count: g.count,
-        hadWaterExcluded: excludedWaterSuppliers.has(sId),
-        hasChargesInCsv: detectedMap.has(sId),
         bill_number: `CSV-${formattedDateForBill}-${g.supplierId}`
       };
     });
@@ -618,17 +485,8 @@ export default function KotBills({ showToast, API_BASE }) {
       unmatchedSupplierCount,
       matchedRows,
       groupedBills,
-      detectedSuppliersWithCharges,
-      excludedWaterSupplierIds: Array.from(excludedWaterSuppliers),
       salesSummary
     };
-  };
-
-  const toggleChargeSupplier = (id) => {
-    const sId = id.toString();
-    setSelectedChargeSuppliers(prev =>
-      prev.includes(sId) ? prev.filter(x => x !== sId) : [...prev, sId]
-    );
   };
 
   const handleDrag = (e) => {
@@ -671,7 +529,7 @@ export default function KotBills({ showToast, API_BASE }) {
       const text = e.target.result;
       setRawCsvText(text);
       const parsedLines = parseCSV(text);
-      const results = processCSVData(parsedLines, selectedChargeSuppliers);
+      const results = processCSVData(parsedLines);
       setParsedResults(results);
       if (results.error) {
         showToast(results.error, 'error');
@@ -698,20 +556,6 @@ export default function KotBills({ showToast, API_BASE }) {
       return;
     }
 
-    // Confirmation if Kudil/AC charges detected in CSV but no in-charge supplier selected
-    if (
-      parsedResults.detectedSuppliersWithCharges &&
-      parsedResults.detectedSuppliersWithCharges.length > 0 &&
-      selectedChargeSuppliers.length === 0
-    ) {
-      const proceed = window.confirm(
-        'Kudil / AC charges were detected in this CSV, but NO supplier was selected as in-charge.\n\n1L water bottles will NOT be deducted for any staff (including alter persons).\n\nDo you want to proceed without deducting 1L water for charges?'
-      );
-      if (!proceed) {
-        return;
-      }
-    }
-
     setImporting(true);
     try {
       const formattedDateForBill = importDate.replace(/-/g, '');
@@ -722,7 +566,7 @@ export default function KotBills({ showToast, API_BASE }) {
           amount: b.amount,
           date: importDate,
           time: '12:00',
-          remarks: `CSV Import - ${b.count} items (Excluded ${parsedResults.ignoredCharges} charges, ${parsedResults.ignoredItems} non-KOT items${b.hadWaterExcluded ? '; 1L water removed for charges' : ''})`
+          remarks: `CSV Import - ${b.count} items (Excluded ${parsedResults.ignoredCharges} charges, ${parsedResults.ignoredItems} non-KOT items)`
         }))
       };
 
@@ -770,16 +614,16 @@ export default function KotBills({ showToast, API_BASE }) {
     }
   };
 
-  // Re-process CSV when suppliers list, selectedChargeSuppliers, or rawCsvText changes
+  // Re-process CSV when suppliers list or rawCsvText changes
   useEffect(() => {
     if (rawCsvText && suppliers.length > 0) {
       const parsedLines = parseCSV(rawCsvText);
-      const results = processCSVData(parsedLines, selectedChargeSuppliers);
+      const results = processCSVData(parsedLines);
       setParsedResults(results);
     } else {
       setParsedResults(null);
     }
-  }, [rawCsvText, suppliers, selectedChargeSuppliers]);
+  }, [rawCsvText, suppliers]);
 
 
 
@@ -849,117 +693,6 @@ export default function KotBills({ showToast, API_BASE }) {
               />
             </div>
 
-            <div className="form-group" style={{ marginBottom: '1.25rem' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.35rem' }}>
-                <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
-                  Supplier in charge of Charges
-                </label>
-                {selectedChargeSuppliers.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedChargeSuppliers([])}
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      color: 'var(--accent-gold-glow, #f59e0b)',
-                      fontSize: '0.72rem',
-                      cursor: 'pointer',
-                      padding: 0,
-                      textDecoration: 'underline'
-                    }}
-                  >
-                    Clear ({selectedChargeSuppliers.length})
-                  </button>
-                )}
-              </div>
-              <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginBottom: '0.45rem', lineHeight: 1.35 }}>
-                Select who is in charge of Kudil/AC charges. 1L water bottles will be removed <strong>only</strong> for this supplier if charges exist. Alter staff during lunch will <strong>not</strong> be reduced.
-              </div>
-
-              {/* Dropdown selector */}
-              <select
-                value={selectedChargeSuppliers.length === 1 ? selectedChargeSuppliers[0] : (selectedChargeSuppliers.length > 1 ? 'multiple' : '')}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (val === '') {
-                    setSelectedChargeSuppliers([]);
-                  } else if (val !== 'multiple') {
-                    setSelectedChargeSuppliers([val]);
-                  }
-                }}
-                className="form-control"
-                style={{ marginBottom: '0.45rem' }}
-              >
-                <option value="">-- None (Do not remove 1L water) --</option>
-                {suppliers.map(sup => {
-                  const sId = sup.id.toString();
-                  const detected = parsedResults?.detectedSuppliersWithCharges?.find(d => d.id === sId);
-                  return (
-                    <option key={sup.id} value={sId}>
-                      {sup.name} {detected ? `⚡ (Charges: ${detected.charges.join(', ')})` : ''}
-                    </option>
-                  );
-                })}
-                {selectedChargeSuppliers.length > 1 && (
-                  <option value="multiple" disabled>
-                    Multiple selected ({selectedChargeSuppliers.length} staff)
-                  </option>
-                )}
-              </select>
-
-              {/* Quick toggle chips */}
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
-                {suppliers.map(sup => {
-                  const sId = sup.id.toString();
-                  const isSelected = selectedChargeSuppliers.includes(sId);
-                  const detected = parsedResults?.detectedSuppliersWithCharges?.find(d => d.id === sId);
-                  return (
-                    <button
-                      key={sup.id}
-                      type="button"
-                      onClick={() => toggleChargeSupplier(sId)}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '0.3rem',
-                        padding: '0.22rem 0.55rem',
-                        borderRadius: '9999px',
-                        fontSize: '0.72rem',
-                        fontWeight: isSelected ? 600 : 500,
-                        cursor: 'pointer',
-                        border: isSelected 
-                          ? '1px solid var(--accent-gold-border, #f59e0b)' 
-                          : '1px solid rgba(255, 255, 255, 0.12)',
-                        background: isSelected 
-                          ? 'rgba(245, 158, 11, 0.2)' 
-                          : 'rgba(255, 255, 255, 0.04)',
-                        color: isSelected 
-                          ? 'var(--accent-gold-glow, #fbbf24)' 
-                          : 'var(--text-secondary)',
-                        transition: 'all 0.15s ease'
-                      }}
-                      title={detected ? `Charges detected in CSV: ${detected.charges.join(', ')}` : 'Click to select/deselect'}
-                    >
-                      <span>{isSelected ? '✓' : '+'}</span>
-                      <span>{sup.name}</span>
-                      {detected && (
-                        <span style={{ 
-                          fontSize: '0.65rem', 
-                          background: isSelected ? 'rgba(245, 158, 11, 0.4)' : 'rgba(245, 158, 11, 0.15)', 
-                          color: '#f59e0b', 
-                          padding: '1px 4px', 
-                          borderRadius: '4px',
-                          fontWeight: 700
-                        }}>
-                          ⚡ Charges
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
             {!csvFile ? (
               <div 
                 className={`csv-upload-zone ${dragActive ? 'drag-active' : ''}`}
@@ -1015,81 +748,6 @@ export default function KotBills({ showToast, API_BASE }) {
                           <CheckCircle size={14} className="text-green" />
                           Parsed KOT Data
                         </div>
-
-                        {/* Kudil / AC Charges detection banner & alter protection */}
-                        {parsedResults.detectedSuppliersWithCharges && parsedResults.detectedSuppliersWithCharges.length > 0 && (
-                          <div style={{
-                            padding: '0.65rem 0.75rem',
-                            background: selectedChargeSuppliers.length === 0 ? 'rgba(239, 68, 68, 0.08)' : 'rgba(245, 158, 11, 0.06)',
-                            border: `1px solid ${selectedChargeSuppliers.length === 0 ? 'rgba(239, 68, 68, 0.4)' : 'var(--accent-gold-border)'}`,
-                            borderRadius: 'var(--radius-sm)',
-                            marginBottom: '0.85rem'
-                          }}>
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.25rem' }}>
-                              <span style={{ fontSize: '0.78rem', fontWeight: 700, color: selectedChargeSuppliers.length === 0 ? '#f87171' : 'var(--accent-gold-glow)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                                <AlertCircle size={14} />
-                                Charges Detected in CSV
-                              </span>
-                              {selectedChargeSuppliers.length === 0 ? (
-                                <span style={{ fontSize: '0.68rem', color: '#f87171', fontWeight: 600 }}>Please Select In-Charge</span>
-                              ) : (
-                                <span style={{ fontSize: '0.68rem', color: '#10b981', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
-                                  <CheckCircle size={12} /> Configured
-                                </span>
-                              )}
-                            </div>
-                            
-                            <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginBottom: '0.4rem', lineHeight: 1.35 }}>
-                              Charges ({parsedResults.detectedSuppliersWithCharges.map(d => `${d.charges.join('/')} for ${d.name}`).join('; ')}) found in CSV. Select who was in charge to remove 1L water bottles (alter staff during lunch will not be reduced):
-                            </div>
-
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center' }}>
-                              {parsedResults.detectedSuppliersWithCharges.map(d => {
-                                const isSelected = selectedChargeSuppliers.includes(d.id);
-                                return (
-                                  <button
-                                    key={d.id}
-                                    type="button"
-                                    onClick={() => toggleChargeSupplier(d.id)}
-                                    className={`btn ${isSelected ? 'btn-primary' : 'btn-secondary'}`}
-                                    style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem', height: 'auto', borderRadius: '4px' }}
-                                  >
-                                    {isSelected ? '✓ ' : ''}{d.name} {isSelected ? '(In-Charge)' : '(Make In-Charge)'}
-                                  </button>
-                                );
-                              })}
-                              {selectedChargeSuppliers.length > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedChargeSuppliers([])}
-                                  className="btn btn-secondary"
-                                  style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem', height: 'auto', color: 'var(--text-muted)' }}
-                                >
-                                  Clear (No deduction)
-                                </button>
-                              )}
-                            </div>
-
-                            <div style={{ marginTop: '0.45rem', fontSize: '0.7rem', borderTop: '1px solid rgba(255, 255, 255, 0.05)', paddingTop: '0.4rem' }}>
-                              {selectedChargeSuppliers.length > 0 ? (
-                                <>
-                                  <div style={{ color: '#10b981', fontWeight: 600 }}>
-                                    ✓ 1L Water removed for: {suppliers.filter(s => selectedChargeSuppliers.includes(s.id.toString()) && parsedResults.excludedWaterSupplierIds.includes(s.id.toString())).map(s => s.name).join(', ') || 'None (no 1L bottles found in CSV)'}
-                                  </div>
-                                  {parsedResults.detectedSuppliersWithCharges.filter(d => !selectedChargeSuppliers.includes(d.id)).length > 0 && (
-                                    <div style={{ color: '#94a3b8', marginTop: '0.15rem' }}>
-                                      🛡️ Alter staff protected (1L water kept): {parsedResults.detectedSuppliersWithCharges.filter(d => !selectedChargeSuppliers.includes(d.id)).map(d => d.name).join(', ')}
-                                    </div>
-                                  )}
-                                </>
-                              ) : (
-                                <div style={{ color: '#f87171' }}>
-                                  No in-charge selected: 1L water bottles will NOT be deducted for any supplier.
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        )}
                         
                         <div className="csv-stats-grid" style={{ gridTemplateColumns: 'repeat(2, 1fr)', gap: '0.5rem', marginBottom: '1rem' }}>
                           <div className="csv-stat-item">
@@ -1151,22 +809,7 @@ export default function KotBills({ showToast, API_BASE }) {
                                 <tbody>
                                   {parsedResults.groupedBills.map((b, idx) => (
                                     <tr key={idx}>
-                                      <td style={{ padding: '0.45rem 0.35rem' }}>
-                                        <div style={{ fontWeight: 600 }}>{b.supplier_name}</div>
-                                        {b.hadWaterExcluded ? (
-                                          <div style={{ marginTop: '2px' }}>
-                                            <span style={{ color: '#ef4444', fontSize: '0.62rem', fontWeight: 600, background: 'rgba(239, 68, 68, 0.12)', padding: '1px 5px', borderRadius: '3px', display: 'inline-block' }}>
-                                              1L Water Removed
-                                            </span>
-                                          </div>
-                                        ) : b.hasChargesInCsv ? (
-                                          <div style={{ marginTop: '2px' }}>
-                                            <span style={{ color: '#10b981', fontSize: '0.62rem', fontWeight: 600, background: 'rgba(16, 185, 129, 0.12)', padding: '1px 5px', borderRadius: '3px', display: 'inline-block' }}>
-                                              Lunch Alter (Water Kept)
-                                            </span>
-                                          </div>
-                                        ) : null}
-                                      </td>
+                                      <td style={{ fontWeight: 600 }}>{b.supplier_name}</td>
                                       <td>{importDate ? importDate.split('-').reverse().map((x, i) => i === 2 ? x.slice(2) : x).join('/') : ''}</td>
                                       <td>{b.count} rows</td>
                                       <td className="text-gold" style={{ textAlign: 'right', fontWeight: 700, fontSize: '0.85rem' }}>
